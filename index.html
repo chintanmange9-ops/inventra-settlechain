@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PayMesh Reconciler — INVENTRA PS-02 Simulator</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div>
+    <h1>PayMesh Reconciler</h1>
+    <p class="subtitle">INVENTRA 2026 · PS-02 · Fault-Tolerant Distributed Payment Reconciliation</p>
+  </div>
+  <div class="badges">
+    <span class="badge warn">SIMULATOR — fictional money, not production consensus</span>
+    <span class="badge" id="liveBadge">● LIVE</span>
+    <span class="badge neutral">Raft-style simulator subset, not production Raft</span>
+    <span class="badge neutral">Commitment demo-grade, not ZK proofs · FX ₹83.333/$1 fictional</span>
+  </div>
+</header>
+
+<section class="metrics" aria-label="Metrics">
+  <div class="metric"><span>Total processed</span><strong id="m-processed">0</strong></div>
+  <div class="metric"><span>Duplicates detected</span><strong id="m-dups">0</strong></div>
+  <div class="metric"><span>Duplicate financial effects</span><strong id="m-dupfx">0</strong></div>
+  <div class="metric"><span>Unresolved</span><strong id="m-unresolved">0</strong></div>
+  <div class="metric"><span>Committed</span><strong id="m-committed">0</strong></div>
+  <div class="metric"><span>Leader / term</span><strong id="m-leader">—</strong></div>
+  <div class="metric"><span>Last recovery</span><strong id="m-recovery">—</strong></div>
+  <div class="metric"><span>Quorum needed</span><strong id="m-quorum">3 of 5</strong></div>
+</section>
+<div id="statusBar" class="statusbar" role="status" aria-live="polite">Starting cluster…</div>
+<div id="byzBanner" class="banner hidden" role="alert"></div>
+
+<main class="layout">
+  <!-- CONTROLS -->
+  <section class="panel controls" aria-labelledby="controls-h">
+    <h2 id="controls-h">Controls / Chaos</h2>
+
+    <fieldset>
+      <legend>Create payment (protected)</legend>
+      <label>Sender <select id="p-sender"></select></label>
+      <label>Receiver <select id="p-receiver"></select></label>
+      <label>Amount ₹ <input id="p-amount" type="number" min="1" value="50"></label>
+      <label>Merchant <input id="p-merchant" type="text" value="Cafe" maxlength="24"></label>
+      <label>Asset <select id="p-asset"><option>INR</option><option>USD</option></select></label>
+      <label>Finality tier <select id="p-tier"><option>Instant</option><option selected>Standard</option><option>Vault</option></select></label>
+      <p class="hint">FX fixed demo rate ₹83.333 = $1. Instant = leader-provisional revocable · Standard = majority commit · Vault = full quorum + delay.</p>
+      <button id="btn-pay" type="button" class="primary">Create payment</button>
+      <button id="btn-burst" type="button">Load: burst 20</button>
+      <button id="btn-replay3" type="button">Replay last payment ×3</button>
+      <button id="btn-flood" type="button">Duplicate flood (same key ×10)</button>
+      <p class="hint">Retries reuse the <strong>same idempotency key</strong>. Amounts are fictional ₹.</p>
+    </fieldset>
+
+    <fieldset>
+      <legend>Engine mode</legend>
+      <div class="row">
+        <button id="mode-protected" type="button" class="seg active">Protected</button>
+        <button id="mode-naive" type="button" class="seg">Naive</button>
+        <button id="btn-compare" type="button">Run scripted comparison</button>
+      </div>
+      <div id="naivePanel" class="hint">Naive ledger: <span id="naiveBalances">—</span></div>
+      <div id="compareOut"></div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Network links (all links, per-link variation ±)</legend>
+      <label>Latency ms <input id="net-latency" type="range" min="20" max="600" step="10" value="140"> <span id="v-latency">140</span></label>
+      <label>Loss % <input id="net-loss" type="range" min="0" max="40" step="5" value="0"> <span id="v-loss">0</span></label>
+      <label>Duplication % <input id="net-dup" type="range" min="0" max="40" step="5" value="0"> <span id="v-dup">0</span></label>
+      <label>Reorder jitter ms <input id="net-jitter" type="range" min="0" max="300" step="10" value="60"> <span id="v-jitter">60</span></label>
+      <p class="hint" id="netStats">messages: 0 sent · 0 lost · 0 duplicated-delivery · 0 held by partition</p>
+    </fieldset>
+
+    <fieldset>
+      <legend>Partitions &amp; node chaos</legend>
+      <div class="row" id="minorityChecks" role="group" aria-label="Minority group nodes"></div>
+      <div class="row">
+        <button id="btn-partition" type="button">Partition (minority above)</button>
+        <button id="btn-heal" type="button">Heal partition</button>
+      </div>
+      <div class="row">
+        <button id="btn-kill-leader" type="button" class="danger">Kill leader</button>
+        <button id="btn-delay-ack" type="button">Delay next confirmation</button>
+      </div>
+      <label>Restart node
+        <select id="restart-node"></select>
+        <button id="btn-restart" type="button">Restart node (WAL replay)</button>
+      </label>
+      <div id="restartOut" class="hint"></div>
+      <button id="btn-reset" type="button">Reset simulation</button>
+    </fieldset>
+
+    <fieldset>
+      <legend>Scenario presets</legend>
+      <div class="row">
+        <button id="sc-happy" type="button">Happy path</button>
+        <button id="sc-split" type="button">Split-brain heal</button>
+        <button id="sc-dup" type="button">Duplicate flood</button>
+        <button id="sc-assassin" type="button">Leader assassination</button>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Byzantine equivocation demo</legend>
+      <label>Designated node <select id="byz-node"></select></label>
+      <button id="btn-byz" type="button" class="danger">Equivocate (double-sign conflicting entry)</button>
+      <button id="btn-byz-forgive" type="button">Forgive / rejoin node</button>
+      <div id="byzEvidence" class="hint"></div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Settlement netting &amp; disputes</legend>
+      <button id="btn-netting" type="button">Run netting window</button>
+      <div id="nettingOut" class="hint">No netting window run yet.</div>
+      <label>Confirmed tx to dispute <select id="dispute-tx"></select></label>
+      <button id="btn-dispute-open" type="button">Open dispute</button>
+      <div class="row" id="disputeVotes"></div>
+      <div id="disputeOut" class="hint">Dispute needs 2-of-3 approvals (nodes A, B, C) before a reversal is appended via consensus.</div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Chaos fuzzer</legend>
+      <label>Seed <input id="fuzz-seed" type="number" value="42" min="1"></label>
+      <button id="btn-fuzz" type="button" class="primary">Fuzz 200 ops</button>
+      <button id="btn-fuzz-stop" type="button">Stop fuzz</button>
+      <div id="fuzzOut" class="fuzzout" aria-live="polite">Fuzzer idle. Invariants asserted after every op.</div>
+    </fieldset>
+  </section>
+
+  <div class="column">
+    <section class="panel novel" aria-labelledby="novel-h">
+      <h2 id="novel-h">Novel features <span class="hint">— find each in &lt;30s below</span></h2>
+
+      <fieldset><legend>1 · Merkle reconciliation certificate</legend>
+        <div class="hint">Root over committed txs (SHA-256 leaves): <b id="merkleRoot" class="mono">computing…</b></div>
+        <label>Verify a transaction <select id="merkle-tx"></select></label>
+        <button id="btn-merkle-verify" type="button">Verify inclusion proof</button>
+        <div id="merkleProofOut" class="hint mono"></div>
+      </fieldset>
+
+      <fieldset><legend>2 · Private reconciliation mode</legend>
+        <button id="btn-private" type="button">Enable private mode</button>
+        <span id="privateState" class="hint">OFF</span>
+        <div id="privateAssert" class="hint"></div>
+        <p class="hint">Commitment demo, not ZK proofs: masked amounts shown as SHA-256(amount|salt|txid); aggregates asserted equal.</p>
+      </fieldset>
+
+      <fieldset><legend>3 · Offline signed vouchers</legend>
+        <label>Payer <select id="v-payer"></select></label>
+        <label>Merchant (receiver) <select id="v-receiver"></select></label>
+        <label>Amount <input id="v-amount" type="number" min="1" value="75"></label>
+        <label>Asset <select id="v-asset"><option>INR</option><option>USD</option></select></label>
+        <label>Expiry (sim ticks) <input id="v-expiry" type="number" min="30" value="600"></label>
+        <div class="row">
+          <button id="btn-voucher-issue" type="button">Issue offline voucher</button>
+          <button id="btn-voucher-settle" type="button">Settle queued vouchers</button>
+          <button id="btn-voucher-double" type="button" class="danger">Double-redeem last voucher</button>
+        </div>
+        <div id="voucherList" class="wallist"></div>
+      </fieldset>
+
+      <fieldset><legend>4 · Reputation-weighted quorum</legend>
+        <div id="repOut" class="hint"></div>
+      </fieldset>
+
+      <fieldset><legend>5 · Auto-repair proposals (no silent overwrites)</legend>
+        <button id="btn-repair-gen" type="button">Generate repair proposal now</button>
+        <div id="repairList"></div>
+      </fieldset>
+
+      <fieldset><legend>6 · What-if timeline branching</legend>
+        <div class="row">
+          <button id="btn-branch" type="button">Branch from here</button>
+          <button id="btn-branch-pay" type="button">Branch: test payment ₹60</button>
+          <button id="btn-branch-kill" type="button">Branch: toggle node C down</button>
+          <button id="btn-branch-exit" type="button">Discard branch</button>
+        </div>
+        <div id="branchOut" class="hint">No branch. Scrub the flight recorder, then Branch from here.</div>
+      </fieldset>
+
+      <fieldset><legend>7 · Adversarial actors (bots)</legend>
+        <div class="row">
+          <button id="btn-bot-double" type="button" class="danger">Double-spend bot</button>
+          <button id="btn-bot-replay" type="button">Replay bot</button>
+          <button id="btn-bot-delay" type="button">Delayed-confirmation bot</button>
+        </div>
+        <div id="botCounters" class="hint"></div>
+        <div id="botFeed" class="wallist"></div>
+      </fieldset>
+
+      <fieldset><legend>8 · Finality tiers &nbsp;·&nbsp; 9 · Multi-asset &amp; dust</legend>
+        <div id="finalityCounts" class="hint"></div>
+        <div id="dustOut" class="hint"></div>
+      </fieldset>
+
+      <fieldset><legend>10 · Judge Challenge — “Break it if you can”</legend>
+        <div class="row">
+          <button id="btn-challenge" type="button" class="danger">Judge Challenge: Break it if you can</button>
+          <button id="btn-challenge-op" type="button">Attempt a random break</button>
+          <button id="btn-challenge-export" type="button">Export op sequence (JSON)</button>
+        </div>
+        <div id="challengeOut" class="hint"></div>
+        <p class="hint">Enables max chaos + invariant panel. Any violation flashes red and logs the exact seeded op sequence.</p>
+      </fieldset>
+    </section>
+
+    <section class="panel" aria-labelledby="topo-h">
+      <h2 id="topo-h">Topology</h2>
+      <svg id="topo" viewBox="0 0 400 330" role="img" aria-label="Five node topology graph">
+        <g id="edges"></g><g id="packets"></g><g id="nodesG"></g>
+      </svg>
+      <p class="hint"><span class="dot ok"></span> connected · <span class="dot bad"></span> partitioned / down · crown 👑 = leader · dots = in-flight packets</p>
+    </section>
+
+    <section class="panel" aria-labelledby="nodes-h">
+      <h2 id="nodes-h">Node panels (independent ledgers)</h2>
+      <div id="nodePanels" class="nodegrid"></div>
+    </section>
+
+    <section class="panel" aria-labelledby="tx-h">
+      <h2 id="tx-h">Transactions <span class="hint">(click a row for causal trace)</span></h2>
+      <div class="tablewrap">
+        <table id="txTable">
+          <thead><tr><th>Key</th><th>From → To</th><th>Amount</th><th>Merchant</th><th>Status</th><th>Idx</th><th>Present on</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <p class="hint" id="txCount"></p>
+      <div id="tracePanel" class="trace"><h3>Causal trace</h3><p class="hint">Click a transaction row.</p></div>
+    </section>
+
+    <section class="panel" aria-labelledby="recon-h">
+      <h2 id="recon-h">Reconciliation</h2>
+      <div class="row">
+        <button id="btn-export-json" type="button">Export report JSON</button>
+        <button id="btn-export-csv" type="button">Export report CSV</button>
+        <button id="btn-recon" type="button">Re-run reconciliation</button>
+      </div>
+      <div id="reconOut"></div>
+    </section>
+
+    <section class="panel" aria-labelledby="flight-h">
+      <h2 id="flight-h">Flight recorder <span id="flightMode" class="badge">LIVE</span></h2>
+      <label>Timeline <input id="flight-slider" type="range" min="0" max="0" value="0" step="1"></label>
+      <div class="row">
+        <button id="btn-live" type="button">Return to Live</button>
+        <span id="flightInfo" class="hint">No snapshots yet.</span>
+      </div>
+      <p class="hint">Scrubbing renders read-only historical ledgers/balances/leader as-of that commit. Controls stay live-disabled conceptually — return to LIVE before mutating.</p>
+    </section>
+
+    <section class="panel" aria-labelledby="wal-h">
+      <h2 id="wal-h">Event / WAL inspector</h2>
+      <div class="row">
+        <label>Node <select id="wal-node"></select></label>
+        <button id="btn-tamper" type="button" class="danger">Tamper selected entry</button>
+        <button id="btn-verify" type="button">Verify chain</button>
+      </div>
+      <div id="walResult" class="hint">Hash chain: SHA-256 (crypto.subtle) over prevHash + canonical JSON, async-ordered queue.</div>
+      <div id="walList" class="wallist"></div>
+      <h3>Cluster event log</h3>
+      <ul id="eventLog" class="eventlog"></ul>
+    </section>
+  </div>
+</main>
+
+<footer class="footer">Vanilla HTML/CSS/JS · no external libraries · no backend · fictional money only · <span id="clock"></span></footer>
+<script src="app.js"></script>
+</body>
+</html>
