@@ -1,0 +1,13 @@
+{
+  "name": "settlechain-inventra-ps02",
+  "version": "1.0.0",
+  "private": true,
+  "description": "SettleChain REAL BACKEND — 3 Node processes, persisted hash-chained majority-sealed blocks (INVENTRA PS-02). Fictional money.",
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "start:a": "node server/server.js --node=A",
+    "start:b": "node server/server.js --node=B",
+    "start:c": "node server/server.js --node=C",
+    "test": "node scripts/e2e-test.js"
+  }
+}

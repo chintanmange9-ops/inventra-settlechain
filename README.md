@@ -1,102 +1,244 @@
-# PayMesh Reconciler — INVENTRA 2026 / PS-02 Prototype
+# SettleChain Reconciler — INVENTRA PS-02
 
-A single-page **vanilla HTML/CSS/JS simulator** (no external libraries, no CDN, no backend, no build step) of a fault-tolerant distributed payment reconciliation system. Five simulated nodes (A–E) each keep an **independent ledger** and communicate only through an explicit message queue with controllable latency, loss, duplication, reorder jitter and partitions. Payments apply exactly once on majority commit (weighted quorum — see Novel §4).
+**Fault-tolerant distributed payment reconciliation across a real 3-node backend.**
+The dashboard talks to three independent Node.js processes. Payments hit the
+leader, are replicated to followers, and are **sealed into persisted,
+hash-chained blocks only when a majority (2 of 3) acknowledges them**.
+Duplicate submissions (same idempotency key) are detected *before* sealing —
+they never create a second block and never move money twice.
 
-> **Honest framing:** this is a **“Raft-style simulator subset, not production Raft”** and **fictional money only**. It demonstrates consensus, idempotency, WAL recovery and reconciliation mechanics in one browser process. It is not production consensus, not real money movement, and has no networking, persistence server, or cryptographic identity infrastructure. Built during INVENTRA window with AI coding assistance; disclosed per brief attribution guideline.
+> **Fictional money.** All balances are demo numbers. There is **no mining /
+> proof-of-work**: blocks are majority-sealed, not mined. See
+> [Honest scope](#honest-scope--what-this-is-and-isnt) below.
 
-## Run
+A zero-install single-file simulator of the same ideas lives in
+[`simulator/`](simulator/) — open `simulator/index.html` in a browser with no
+server at all, including on static hosting where the backend is unreachable.
+
+---
+
+## Architecture
+
+```
+                        ┌──────────── real HTTP (127.0.0.1) ────────────┐
+                        │                                               │
+  Dashboard (browser)   │   Node A :4101        Node B :4102    Node C :4103
+  index.html / app.js ──┼──► POST /tx ──► leader replicates candidate block
+  polls /state 1.5s     │        │            POST /replicate ──► tentative (not applied)
+                        │        │            acks ≥ majority (2 of 3)?
+                        │        ├─ yes ─► SEAL block locally (append + apply + persist)
+                        │        │         broadcast POST /commit ──► followers append + apply
+                        │        └─ no  ─► tx stays PENDING (persisted); leader retries
+                        │                  replication + catch-up sync every 1500 ms
+                        └───────────────────────────────────────────────────────┘
+
+  Each node persists its own ledger file:  server/data/<NODE_ID>/chain.json
+  (atomic tmp+rename on every mutation; balances rebuilt by replaying the chain)
+```
+
+- **One codebase, three processes.** `server/server.js` is the same file for
+  every node; `NODE_ID` decides who it is. Node **core modules only**
+  (`http`/`fs`/`crypto`/`path`) — zero npm dependencies, nothing to install.
+- **Block** = `{index, prevHash, term, txs:[one tx], ts, hash}` where
+  `hash = SHA256(canonical JSON without hash)`. Genesis (index 0) points at
+  64 zero-hashes and carries the starting balances in its `meta`
+  (INR: ALICE 1000, BOB 800, CAROL 600, DAN 400, OPS 200 — total ₹3000;
+  USD seeded smaller: 120/96/72/48/24 — total $360).
+- **WAL = the chain file.** Sealing appends the block and saves `chain.json`
+  atomically. On restart a node reloads the file, **replays the chain to
+  rebuild balances**, and re-verifies every hash. Crash it, restart it — the
+  ledger comes back exactly as persisted.
+- **Idempotency at the leader.** A key already in `appliedKeys` or `pending`
+  increments `counters.duplicatesDetected`, persists, and returns
+  `{duplicate:true}` — no new block, no balance effect. Pending txs are
+  persisted too, so a leader restart does not lose or double-apply them.
+- **Catch-up sync.** The leader (and any node after a heal) compares peer
+  heights via `GET /state` and pushes missing blocks sequentially with
+  `POST /commit`; followers validate hash + `prevHash` + index before
+  applying. This runs on heal, on leader promotion/restart, at boot, and in
+  the 1500 ms retry loop — a healed or restarted node converges on its own.
+
+### Why blockchain-*structured*, but honestly not mined
+
+Blocks + `prevHash` chaining buys **tamper-evidence**: edit any historic
+amount and `/verify` pinpoints the broken index (try the dashboard's
+*Tamper block 1* button). What it does **not** buy here is permissionless
+consensus — there is no PoW, no mining race, and no Sybil resistance. Safety
+comes from the majority-seal rule over three known, admin-configured peers:
+a block exists on a node only after a majority acked the identical block.
+That is the honest claim, and the UI badges say so.
+
+## Quickstart — run the real backend
+
+**Prerequisite:** Node.js 18+ (`node --version`). No `npm install` — there
+are no dependencies.
+
+### Option 1 — launcher scripts (recommended)
+
+Windows PowerShell:
+
+```powershell
+cd D:\chintan_test_systems\tp2\hackathons\inventra-2026\prototype
+.\scripts\run-cluster.ps1
+```
+
+bash (macOS/Linux/WSL/Git Bash):
 
 ```bash
-# option 1: just open index.html in a browser
-# option 2 (recommended — gives crypto.subtle a secure context):
-python -m http.server 8000
-# then visit http://localhost:8000
+cd hackathons/inventra-2026/prototype
+bash scripts/run-cluster.sh
 ```
 
-SHA-256 uses `crypto.subtle` when available; in non-secure contexts the code falls back to a labelled FNV-based hash (demo only) rather than failing silently.
+Then open **http://127.0.0.1:4101/** (any of 4101–4103 serves the dashboard).
 
-## Architecture (text diagram)
+### Option 2 — three terminals by hand
 
-```
-Client (form / bots / scenarios / vouchers)
-  └─ sends logical payment {idempotencyKey, sender, receiver, amount, asset, tier}
-        │
-        ▼  message queue (per-link latency ±, loss %, duplication %, jitter, partition hold)
-┌─────────┬─────────┬─────────┬─────────┬─────────┐
-│ Node A  │ Node B  │ Node C  │ Node D  │ Node E  │   each: own balances (INR+USD),
-│ leader/ │ follower│ ...     │         │         │   own log, own hash-chained WAL,
-│ candid. │         │         │         │         │   own applied-keys inbox, own HLC
-└─────────┴─────────┴─────────┴─────────┴─────────┘
-  Raft-style loop: randomized election timeouts → RequestVote (restricted voting:
-  candidate log ≥ voter's) → leader AppendEntries with prevLogIndex/prevLogTerm
-  consistency check + repair → weighted-majority commit → state-machine apply
-  exactly once per log index. Flight recorder snapshots every leader commit.
+Windows PowerShell (repeat per terminal, changing the id/port):
+
+```powershell
+# terminal 1 — node A
+$env:NODE_ID='A'; $env:PORT='4101'
+$env:PEERS='A=http://127.0.0.1:4101,B=http://127.0.0.1:4102,C=http://127.0.0.1:4103'
+node server/server.js
+
+# terminal 2 — node B   ($env:NODE_ID='B'; $env:PORT='4102'; same PEERS line)
+# terminal 3 — node C   ($env:NODE_ID='C'; $env:PORT='4103'; same PEERS line)
 ```
 
-Key mechanisms, all inspectable in the UI:
+bash:
 
-- **Independent ledgers** — five separate balance/log/WAL objects; never one shared array rendered three ways.
-- **Message queue** — every inter-node message carries an HLC stamp; cross-partition messages are *held* (counted) and delivered on heal. Packet dots animate on the topology graph.
-- **Consensus subset** — terms, restricted voting, heartbeats, leader crash + re-election, log replication with consistency check and divergent-uncommitted repair (committed entries are never truncated). Described honestly in-app as a simulator subset.
-- **Payments** — lifecycle INITIATED → PENDING → CONFIRMED, plus FAILED (validation / insufficient funds at apply; entry still logged) and REVERSED (dispute compensating entry; original untouched). Retries reuse the **same idempotency key**; the leader log/inbox dedups, and each node's state machine dedups again at apply (outbox/inbox pattern). Duplicate *financial effects* must stay 0 in protected mode.
-- **Hash-chained WAL** — per-node append-only events, each SHA-256 over `prevHash + canonical JSON`, appended through an async ordered queue. Restart = WAL replay (log + commit horizon + terms) rebuilding balances, shown identical to pre-crash. “Tamper selected entry” + “Verify chain” pinpoints the broken WAL seq.
-- **HLC timestamps** — physical ms + logical counter, monotonic per node, stamped on every message/event; click any transaction row for its hop-by-hop causal trace (node, term, HLC, delay).
-- **Flight recorder** — deep-clone snapshot after every leader commit (last 400 kept), timeline slider scrubbing renders read-only historical ledgers/balances/leader; “Return to Live” exits.
-- **Reconciliation engine** — compares all nodes by key/index: missing committed entries, duplicate effects, status mismatches, per-currency balance mismatches, unresolved pending. **CONSISTENT** is shown only if every committed entry is on all live nodes, balances are equal, and nothing is unresolved — otherwise honest UNRESOLVED/PENDING counts. JSON + CSV export included.
-- **Chaos controls** — partition (1–2 node minority selector), heal, kill leader, restart node (WAL replay), delay next confirmation, replay last payment ×3, duplicate flood ×10, burst 20, network sliders.
-- **Naive baseline** — toggle to a deliberately simple shared ledger (no consensus, no idempotency; retries re-apply) plus a scripted side-by-side comparison (fixed 6-payment script + 2 replays) reporting duplicate effects and final balance error vs expected.
-- **Chaos fuzzer** — seeded PRNG (`mulberry32`), 200 ops (~120 ms apart): pay (INR/USD), replay, partition/heal, kill/restart leader, delay. Invariants asserted after **every** op: per-currency conservation, exactly-once effects (protected), ≤1 leader per term, identical committed prefixes, no negative settled balances. Stops on first violation with a final report (seed, ops, violations); deterministic op sequence per seed.
-- **Topology** — SVG pentagon graph, edges coloured by partition/down state, animated in-flight packets, leader crown, per-node status.
-- **Scenarios** — Happy path, Split-brain heal, Duplicate flood, Leader assassination (one-click deterministic scripts).
-
-## Novel features
-
-All ten live in the **“Novel features”** panel (top of the main column) plus tier/asset selectors in the payment form.
-
-1. **Merkle reconciliation certificates** — every report computes a Merkle root over committed/applied txs (SHA-256 leaves of canonical tx JSON, odd-node duplication, sorted by log index). The panel shows the root, a “Verify a transaction” picker displays the inclusion-proof sibling path, and verification folds the proof live against the root. Exported JSON includes `merkleRoot`, `merkleLeaves` and per-tx `merkleProofs`.
-2. **Private reconciliation mode** — masks per-tx and per-balance amounts with commitments `SHA-256(amount|salt|txid)` (short hex shown). Reconciliation still asserts *aggregate* per-currency totals equal across live nodes without revealing individual amounts in the panels. **Honest label: commitment demo, not ZK proofs** — the underlying simulator state remains in browser memory; this is a presentation/verification demo, not confidentiality against the host.
-3. **Offline signed vouchers** — a merchant issues a voucher (payer, receiver, amount, asset, expiry tick, nonce) signed with an issuer key and chained to the previous voucher hash, queueing it locally. On heal (or manual settle) it settles through consensus exactly once via its stable key `voucher-<nonce>` plus a per-node redeemed-nonce set. Double-redeeming the same nonce is rejected by leader dedup and counted (`voucherDoubleBlocked`, per-voucher counters). Expiry is by simulation tick. Demo keys are in-code strings — not real PKI.
-4. **Reputation-weighted quorum** — nodes start at weight 1.00. Equivocation evidence −0.8, WAL-tamper evidence −0.3 (clamped ≥0.10); clean caught-up participation restores +0.01 slowly. Commits and elections require acking weight **> 50% of total member weight** (excluded nodes leave the membership denominator). Weights are shown in node panels, the metrics header and the Novel panel; the ≤1-leader-per-term safety invariant is still asserted by the fuzzer.
-5. **Auto-repair proposals** — post-heal divergence/missing entries auto-generate a proposal (per-node missing index/key list) instead of silently overwriting. Nodes vote with buttons (weighted majority required); only then are *additive* catch-up entries appended through consensus (already-applied nodes dedup by key — no second effect). Rejected proposals stay listed with the reason; approvals without a leader queue as APPROVED-QUEUED.
-6. **What-if timeline branching** — from any flight-recorder scrub position, “Branch from here” deep-clones that snapshot into a sandbox. Branch test payments / node-kill toggles mutate only the clone; a side-by-side mini-table compares branch vs live balances and unresolved counts. Discarding the branch never touches live. (Sandbox operates on cloned ledger summaries — it does not fork the live timers/message queue.)
-7. **Adversarial actors** — Double-spend bot (races the leader-ledger sender's *entire* balance to two merchants with fresh keys; the second must FAIL insufficient-funds at apply, never negative), Replay bot (×20 same-key flood with detected/suppressed count), and Delayed-confirmation bot (holds the next AE ack). Activity feed + detection counters in the Novel panel.
-8. **Finality tiers** — per payment: **Instant** (leader applies pre-commit as PROVISIONAL and revocable; majority commit finalizes the single effect, truncation by a new leader locally compensates/reverses it), **Standard** (majority commit — default), **Vault** (apply waits for full-quorum replication *and* a 2 s delay window after commit). Tier + asset appear per transaction row; the Novel panel counts outcomes per tier; PROVISIONAL counts as unresolved in reconciliation.
-9. **Multi-asset + dust accounting** — payments in INR or USD on separate per-account ledgers (initial totals ₹3,000 and $320 asserted separately, including in the fuzzer). Fixed demo FX **₹83.333 = $1**. Netting windows net per currency; USD→INR conversion rounding residuals become explicit dust entries (paired sender↔DUST-account adjustments inside the NETTING entry) so per-currency conservation holds exactly. The DUST account is visible on node panels when non-zero.
-10. **Judge Challenge mode** — “Break it if you can” raises latency/loss/duplication/jitter to high chaos, runs a survival clock and attempts counter, and asserts invariants continuously: any violation flashes the dashboard red, logs the exact op sequence (seed + labelled ops, exportable as JSON for reproduction). Random-break attempts perform real chaos ops (burst, partition, kill, restart, replay, delay).
-
-### Novel-feature limitations (honest)
-
-- Merkle/proof and commitment hashing reuse the same `crypto.subtle` path as the WAL (with the non-secure-context fallback noted above); roots are recomputed from live summaries when the committed set changes.
-- “Private” masks presentation only — exports and the underlying page state still contain amounts. It asserts aggregate equality; it does not prove equality in zero knowledge.
-- Voucher signatures and Byzantine proposal signatures use in-code demo keys (`VOUCHERKEY-<payer>`, `PROPKEY-<node>`); detection logic (conflicting signed variants for one index, cross-checked by gossip) is real, the key management is not.
-- Reputation is a heuristic score, not a production trust system; weighted quorum still relies on the simulator's single-process membership list.
-- Vault full-quorum gating reads the current leader's matchIndex from shared simulator state (single-process shortcut, labelled as such in code).
-- Branching clones ledger summaries, not running node processes — branch chaos is a ledger-level sandbox by design.
-- Judge Challenge random ops are labelled for reproduction, but wall-clock message timing is not bit-exact reproducible; the seeded fuzzer is the deterministic path.
-
-## Evaluation metrics (definitions)
-
-| Metric | Meaning |
-|---|---|
-| Total processed | Logical payments created (retries of the same key do not increment). |
-| Duplicates detected | Same-key submissions suppressed at leader log/inbox or per-node apply dedup (plus network duplicate deliveries counted separately in net stats). |
-| Duplicate financial effects | Keys with `effectCounts > 1` on any node — must remain **0** in protected mode. |
-| Unresolved | Transactions in INITIATED/PENDING (incl. PROVISIONAL Instant) not yet final. |
-| Committed | Distinct log indices present as committed on ≥1 node. |
-| Leader/term, quorum | Current leader and term; weighted quorum threshold (ack weight > 50% of total). |
-| Last recovery | Last node-restart replay+resync time, or post-heal convergence-to-CONSISTENT time. |
-| Reconciliation verdict | CONSISTENT only under the strict conditions above; otherwise counts are reported honestly. |
-| Fuzzer report | Seed, ops executed, passes, violations (stops on first violation). |
-
-## Project layout
-
-```
-prototype/
-  index.html   — dashboard UI (all controls, topology, panels, novel features, flight recorder)
-  styles.css   — dark engineering dashboard styling (vanilla CSS)
-  app.js       — simulator: message queue, Raft-style consensus, WAL, reconciliation,
-                 Merkle, vouchers, repair, branching, bots, finality, multi-asset, fuzzer
-  README.md    — this file
+```bash
+export PEERS='A=http://127.0.0.1:4101,B=http://127.0.0.1:4102,C=http://127.0.0.1:4103'
+NODE_ID=A PORT=4101 node server/server.js   # terminal 1
+NODE_ID=B PORT=4102 node server/server.js   # terminal 2
+NODE_ID=C PORT=4103 node server/server.js   # terminal 3
 ```
 
-No installs, no build, no external assets. Fictional data throughout: accounts ALICE/BOB/CAROL/DAN/OPS (plus DUST), fictional ₹/$ amounts, fixed demo FX.
+npm shortcuts also work (same thing, from the prototype root):
+`npm run start:a` · `npm run start:b` · `npm run start:c`.
+
+**Config reference** (env vars; `--node/--port/--data` flags also accepted):
+
+| Variable   | Default                              | Meaning                                  |
+|------------|--------------------------------------|------------------------------------------|
+| `NODE_ID`  | `A`                                  | This node's id (`A`\|`B`\|`C`)           |
+| `PORT`     | 4101 / 4102 / 4103 by id             | Listen port                              |
+| `DATA_DIR` | `server/data/<NODE_ID>`              | Folder holding `chain.json`              |
+| `PEERS`    | loopback 4101–4103                   | Comma list `id=url` for all three nodes  |
+
+Delete `server/data/` to start completely fresh, or use the dashboard's
+**Reset cluster** button (`POST /admin/reset` on every node).
+
+### No backend handy? Use the simulator
+
+Open [`simulator/index.html`](simulator/) directly in a browser — same
+dashboard ideas, single-file, zero install. On static hosting (where ports
+4101–4103 are unreachable) the real-backend dashboard shows an offline
+banner pointing here.
+
+## Endpoints
+
+All responses are JSON (`{error}` on failure). CORS is `*`.
+
+| Endpoint            | Method | Behaviour                                                                 |
+|---------------------|--------|---------------------------------------------------------------------------|
+| `/tx`               | POST   | Leader only (else `409 {error:not_leader,leaderId}`). Body `{idempotencyKey,from,to,amount,asset}`. Duplicate key → `{duplicate:true}`, no block. Majority ack → seal + broadcast commit. No majority → `{pending:true}` (202), retried automatically. |
+| `/replicate`        | POST   | Follower validates hash/`prevHash`/index, stores block as *tentative* (not applied) → `{ok:true}`; mismatch → `{needSync:true,height}`. |
+| `/commit`           | POST   | Follower appends + applies a validated block. Idempotent: same index+hash → `{ok:true,duplicate:true}` no-op. |
+| `/state`            | GET    | `{nodeId,leaderId,term,crashed,allowedPeers,height,tipHash,balances,txs,pending,counters,appliedKeyCount}`. When crashed: minimal `{crashed:true,…}`. |
+| `/verify`           | GET    | Recomputes the hash chain → `{ok,brokenIndex}`. |
+| `/blocks`           | GET    | Full chain (used internally for follower catch-up pulls). |
+| `/admin/partition`  | POST   | `{groups:[[ids],[ids]]}` — sets this node's `allowedPeers` to its own group. |
+| `/admin/crash`      | POST   | Simulated crash: everything except `/state` + `/admin/restart` returns 503. |
+| `/admin/restart`    | POST   | Reloads `chain.json`, replays balances, re-verifies → `{verifyOk,brokenIndex}`. |
+| `/admin/set-leader` | POST   | `{leaderId,term}` — sets leader; `term = max(current+1, provided)`. |
+| `/admin/tamper`     | POST   | `{blockIndex,amount}` — edits a block's amount **without rehashing** (demo). |
+| `/admin/reset`      | POST   | Reinitialize genesis state (for demos/tests). |
+| `/`, `/app.js`, `/styles.css`, `/simulator/*` | GET | Static dashboard/simulator files. `data/` and dotfiles → 404. |
+
+## Chaos demo walkthrough (for judges)
+
+1. **Happy path.** Create a payment ₹50 ALICE → BOB. All three cards show
+   height 1 and identical balances; one committed block appears in the table.
+2. **Replay protection.** Press *Replay last (same key)* a few times.
+   `duplicatesDetected` climbs; height and balances never move. Duplicate
+   financial effects stay at 0 in reconciliation.
+3. **Burst.** *Burst 10 (sequential)* sends ten distinct payments one at a
+   time — heights climb in lockstep on all nodes.
+4. **Partition.** *Partition C off* → create a payment. A+B seal it
+   (majority 2-of-3); C's badge shows `PARTITION [C]` and its height lags.
+   *Run reconciliation* now honestly lists C as unresolved/divergent.
+   *Heal all* → the leader pushes the missing block; heights converge
+   without touching C.
+5. **Leader crash + promotion.** *Crash leader* → payments now get
+   `not_leader`. *Promote B* (admin-driven — see limitations) → the new
+   leader seals payments. *Restart node A* → A replays its `chain.json`,
+   catches up, balances match.
+6. **Tamper-evidence.** *Tamper block 1 (on A)* then *Verify chains*:
+   A reports `brokenIndex=1`, B/C still verify clean — the edit is local
+   and detectable, exactly what hash-chaining is for. (*Reset cluster* to
+   clean up afterwards.)
+7. **Pending under minority.** Partition so the leader is isolated
+   (e.g. heal/promote tricks are unnecessary — crash both followers
+   instead): submissions return `PENDING`, persist on the leader, and
+   seal automatically once a majority is reachable again.
+
+## Evaluation evidence
+
+Automated end-to-end test — spawns three real node processes on ports
+4191–4193 with temp data dirs and asserts each property above:
+
+```bash
+npm test            # or: node scripts/e2e-test.js
+```
+
+It checks: (1) commit updates balances on all nodes, (2) replaying the same
+key is a detected duplicate with no new block/effect, (3) a partitioned C
+lags while A+B reach majority, (4) after heal C catches up with matching
+balances, (5) a crashed-and-restarted node replays persisted balances
+exactly, (6) tampering block 1 on A is flagged by `/verify` on A only.
+Exit code is non-zero on any failure. Latest run in this workspace:
+**17/17 checks passed**.
+
+## Honest scope & limitations
+
+- **Control-plane admin endpoints are a demo harness.** `/admin/*`
+  (partition, crash, set-leader, tamper, reset) exist so judges can break
+  things from the dashboard. They are unauthenticated — fine for a hackathon
+  demo on localhost, **not** for production.
+- **Leader promotion is admin-driven, not auto-election.** The backend
+  trusts `leaderId` set via `/admin/set-leader`; there is no Raft election
+  in `server/server.js`. The **Raft-style auto-election logic lives in the
+  single-file simulator** (`simulator/`) — stated plainly so the backend is
+  never oversold as running consensus elections it doesn't run.
+- **Majority-sealed ≠ mined.** No PoW; safety = majority acknowledgement
+  over three known peers, persisted per node. Crash faults are modelled;
+  arbitrary Byzantine equivocation (a node sealing two different blocks at
+  one height) is detectable via `/verify`/reconciliation but not prevented
+  by the seal rule alone.
+- **Fixed demo FX** ₹83.333/$1 is display-only; INR and USD settle in
+  separate per-asset balances, and reconciliation checks conservation
+  per asset (no dust/rounding entries are booked).
+- Single-machine demo: three processes on one host, loopback HTTP, no TLS,
+  no auth. Persistence is one `chain.json` per node (atomic rename), which
+  is a ledger file, not a database — appropriate at this scale.
+
+## Files
+
+| Path                  | What it is                                                        |
+|-----------------------|-------------------------------------------------------------------|
+| `index.html` / `app.js` / `styles.css` | Real-backend dashboard (root).                 |
+| `server/server.js`    | The 3-node backend (Node core modules only, zero deps).           |
+| `scripts/e2e-test.js` | End-to-end test harness (3 child processes, temp data dirs).      |
+| `scripts/run-cluster.ps1` / `.sh` | Launchers for the 3-node cluster.                  |
+| `package.json`        | `start:a/b/c` + `test` scripts; no dependencies.                  |
+| `simulator/`          | Pre-existing zero-install single-file simulator (kept intact).    |
+
+## AI-assistance disclosure
+
+This codebase was built with AI coding assistance (an AI agent in the
+OpenCode harness) under human direction: the human specified the
+architecture, inclusion rules, and honesty constraints (no fake mining
+claims, plain statement of the admin-driven leadership limitation), and
+verified behaviour with the automated e2e test. All money is fictional;
+no real payment rails are involved.
