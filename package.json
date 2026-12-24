@@ -10,7 +10,7 @@
     "start:c": "node server/server.js --node=C",
     "start:d": "node server/server.js --node=D",
     "start:e": "node server/server.js --node=E",
-    "start:all": "node scripts/run-cluster.js",
+    "start:all": "node scripts/start-all.js",
     "test": "node scripts/e2e-real.js"
   }
 }

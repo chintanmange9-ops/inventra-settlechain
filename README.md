@@ -83,7 +83,7 @@ Windows PowerShell:
 
 ```powershell
 cd D:\chintan_test_systems\tp2\hackathons\inventra-2026\prototype
-.\scripts\start-cluster.ps1   # or: node scripts/start-all.js
+.\scripts\run-cluster.ps1   # or: node scripts/start-all.js
 ```
 
 bash (macOS/Linux/WSL/Git Bash):
@@ -296,7 +296,6 @@ Exit code is non-zero on any failure.
 | `simulator/app.js`    | Simulator API client — talks to real backend over HTTP.           |
 | `scripts/e2e-real.js` | End-to-end test harness (5 child processes, temp data dirs).      |
 | `scripts/start-all.js`| Launcher for all 5 nodes.                                         |
-| `scripts/run-cluster.js`| Alternative cluster launcher.                                   |
 | `package.json`        | `start:a/b/c/d/e` + `start:all` + `test` scripts; no deps.        |
 
 ## AI-assistance disclosure
