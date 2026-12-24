@@ -329,13 +329,14 @@ function loadFromDisk() {
         }
         if (Array.isArray(parsed.redeemedVoucherNonces)) parsed.redeemedVoucherNonces = new Set(parsed.redeemedVoucherNonces);
         if (parsed.partition && Array.isArray(parsed.partition.minority)) parsed.partition.minority = new Set(parsed.partition.minority);
-        return rebuildDerived(parsed);
+        const built = rebuildDerived(parsed); built.id = NODE_ID; return built;
       }
     }
   } catch (e) {
     console.error('[' + NODE_ID + '] load chain.json failed, reinitialising:', e.message);
   }
   const st = freshState();
+  st.id = NODE_ID;
   save(st);
   return st;
 }
