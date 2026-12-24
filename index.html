@@ -59,7 +59,7 @@
       <fieldset>
         <legend>Partitions, crashes &amp; leader promotion</legend>
         <div class="row">
-          <button id="btn-partition" type="button">Partition C off ([A,B] | [C])</button>
+          <button id="btn-partition" type="button">Partition C off ([A,B,D,E] | [C])</button>
           <button id="btn-heal" type="button">Heal all ([A,B,C])</button>
         </div>
         <div class="row">
@@ -67,7 +67,7 @@
         </div>
         <label>Restart node
           <select id="restart-node">
-            <option value="A" selected>A</option><option value="B">B</option><option value="C">C</option>
+            <option value="A" selected>A</option><option value="B">B</option><option value="C">C</option><option value="D">D</option><option value="E">E</option>
           </select>
           <button id="btn-restart" type="button">Restart node (replay chain.json)</button>
         </label>
@@ -76,6 +76,8 @@
           <button id="btn-promote-a" type="button">Promote A</button>
           <button id="btn-promote-b" type="button">Promote B</button>
           <button id="btn-promote-c" type="button">Promote C</button>
+          <button id="btn-promote-d" type="button">Promote D</button>
+          <button id="btn-promote-e" type="button">Promote E</button>
         </div>
         <p class="hint">Promotion is an <strong>admin-driven</strong> demo control (see README limitations) — the backend does not auto-elect a leader.</p>
       </fieldset>
@@ -103,6 +105,12 @@
       <p class="hint">Each card is a live <span class="mono">GET /state</span> from that node&rsquo;s own process (ports 4101/4102/4103), refreshed every 1.5s.</p>
     </section>
 
+    <section class="panel" aria-labelledby="topo-h">
+      <h2 id="topo-h">Topology</h2>
+      <svg id="topoSvg" class="topo-svg" viewBox="0 0 640 300" role="img" aria-label="Cluster topology graph showing node connections, leader, crashes and partitions"></svg>
+      <p class="hint">♛ leader · green edge = connected · <span style="color:var(--accent);font-weight:700">red edge</span> = partitioned / down. Drawn live from each node's <span class="mono">/state</span> (allowed-peers + crashed flags).</p>
+    </section>
+
     <section class="panel" aria-labelledby="txs-h">
       <h2 id="txs-h">Committed ledger (hash-chained blocks)</h2>
       <div class="tablewrap">
@@ -111,6 +119,27 @@
           <tbody id="txBody"><tr><td colspan="6" class="hint">No cluster reachable yet.</td></tr></tbody>
         </table>
       </div>
+      <p class="hint">Click a transaction row for its backend trace (block linkage, presence per node, timing).</p>
+      <div id="txTrace" class="reconout">No transaction selected.</div>
+    </section>
+
+    <section class="panel" aria-labelledby="flight-h">
+      <h2 id="flight-h">Flight recorder <span id="flightMode" class="badge">LIVE</span></h2>
+      <p class="hint">Dashboard-recorded snapshots of cluster state (taken on every state change, last 400). Scrub the timeline to inspect heights, leader and balances as they were — read-only; return to live before mutating.</p>
+      <input id="flightRange" class="flight-range" type="range" min="0" max="0" value="0" aria-label="Flight recorder timeline scrubber">
+      <div class="row"><button id="btn-flight-live" type="button">Return to live</button><button id="btn-branch" type="button">Branch from here</button><span id="flightInfo" class="hint">Recording snapshots…</span></div>
+      <div id="flightOut" class="reconout">No snapshots yet.</div>
+      <div id="branchOut" class="reconout" style="margin-top:10px">No branch yet — scrub to a snapshot, then “Branch from here” to compare it against live state.</div>
+    </section>
+
+    <section class="panel" aria-labelledby="wal-h">
+      <h2 id="wal-h">Event / WAL inspector</h2>
+      <p class="hint">Committed blocks on the reference node, newest first — each block hash-chains to its predecessor. Use <strong>Verify chains</strong> (Chaos panel) to recompute every node's chain.</p>
+      <div class="tablewrap"><table><thead><tr><th>Block</th><th>Hash</th><th>Prev hash</th><th>Payment</th><th>Amount</th><th>Idempotency key</th></tr></thead><tbody id="walBody"><tr><td colspan="6" class="hint">No blocks yet.</td></tr></tbody></table></div>
+      <div id="walSummary" class="hint"></div>
+      <p class="kv" style="margin-top:10px"><b>Merkle root (reference chain):</b> <span id="merkleRoot" class="mono">computing…</span></p>
+      <div class="row"><label>Verify a transaction <select id="merkleTx"></select></label><button id="btn-merkle" type="button">Verify inclusion proof</button></div>
+      <div id="merkleOut" class="hint" aria-live="polite"></div>
     </section>
 
     <section class="panel" aria-labelledby="recon-h">

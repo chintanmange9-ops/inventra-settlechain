@@ -8,13 +8,17 @@
     { id: 'A', url: 'http://' + host + ':4101' },
     { id: 'B', url: 'http://' + host + ':4102' },
     { id: 'C', url: 'http://' + host + ':4103' },
+    { id: 'D', url: 'http://' + host + ':4104' },
+    { id: 'E', url: 'http://' + host + ':4105' },
   ];
   var ACCOUNTS = ['ALICE', 'BOB', 'CAROL', 'DAN', 'OPS'];
   var FX = 83.333;
   var GENESIS_TOTALS = { INR: 3000, USD: 360 };
-  var states = { A: null, B: null, C: null }; // null = unreachable this poll
+  var states = { A: null, B: null, C: null, D: null, E: null }; // null = unreachable this poll
   var lastTx = null; // last submitted payload, incl. its idempotency key
   var polling = false;
+  var snapshots = []; // flight-recorder snapshots (dashboard-recorded on state change)
+  var flightIdx = null; // null = live; otherwise index into snapshots (read-only view)
 
   function $(id) { return document.getElementById(id); }
   function esc(s) {
@@ -48,7 +52,7 @@
   }
   function node(id) { return NODES.filter(function (n) { return n.id === id; })[0]; }
   function leaderId() {
-    var ids = ['A', 'B', 'C'];
+    var ids = NODES.map(function (n) { return n.id; });
     for (var i = 0; i < ids.length; i++) {
       var s = states[ids[i]];
       if (s && !s.crashed && s.leaderId) return s.leaderId;
@@ -59,7 +63,7 @@
   function referenceState() {
     var lid = leaderId();
     if (states[lid] && !states[lid].crashed) return states[lid];
-    var ids = ['A', 'B', 'C'];
+    var ids = NODES.map(function (n) { return n.id; });
     for (var i = 0; i < ids.length; i++) if (states[ids[i]] && !states[ids[i]].crashed) return states[ids[i]];
     return null;
   }
@@ -72,10 +76,130 @@
     return fx;
   }
 
+  /* ---- flight recorder: snapshot cluster state on every change ---- */
+  function snapshotOf(s, id) {
+    if (!s) return null;
+    return {
+      id: id, height: s.height, tipHash: s.tipHash, leaderId: s.leaderId, term: s.term,
+      crashed: !!s.crashed, allowedPeers: s.allowedPeers || [], balances: s.balances || {},
+      pending: (s.pending || []).length,
+      processed: (s.counters && s.counters.processed) || 0,
+      dups: (s.counters && s.counters.duplicatesDetected) || 0
+    };
+  }
+  function recordSnapshot() {
+    var snap = { t: Date.now(), nodes: {} }, any = false;
+    NODES.map(function (n) { return n.id; }).forEach(function (id) {
+      snap.nodes[id] = snapshotOf(states[id], id);
+      if (states[id]) any = true;
+    });
+    if (!any) return;
+    var sig = JSON.stringify(snap.nodes);
+    var last = snapshots[snapshots.length - 1];
+    if (last && last._sig === sig) return;
+    snap._sig = sig;
+    snapshots.push(snap);
+    if (snapshots.length > 400) snapshots.shift();
+  }
+
+  /* ---- topology graph (3 backend nodes, live from /state) ---- */
+  var TOPO_POS = { A: [320, 58], B: [552, 140], C: [432, 258], D: [208, 258], E: [88, 140] };
+  function renderTopology(src) {
+    var svg = $('topoSvg');
+    if (!svg) return;
+    var lid2 = null;
+    NODES.map(function (n) { return n.id; }).forEach(function (id) { if (src[id] && src[id].leaderId) lid2 = src[id].leaderId; });
+    if (flightIdx == null) lid2 = leaderId();
+    function cut(a, b) {
+      var sa = src[a], sb = src[b];
+      if (!sa || !sb || sa.crashed || sb.crashed) return true;
+      if (sa.allowedPeers && sa.allowedPeers.indexOf(b) < 0) return true;
+      if (sb.allowedPeers && sb.allowedPeers.indexOf(a) < 0) return true;
+      return false;
+    }
+    var pairs = [];
+    ['A', 'B', 'C', 'D', 'E'].forEach(function (a, i) {
+      ['A', 'B', 'C', 'D', 'E'].forEach(function (b, j) { if (j > i) pairs.push([a, b]); });
+    });
+    var out = pairs.map(function (p) {
+      var c = cut(p[0], p[1]);
+      var d = 'M' + TOPO_POS[p[0]][0] + ',' + TOPO_POS[p[0]][1] + ' L' + TOPO_POS[p[1]][0] + ',' + TOPO_POS[p[1]][1];
+      var s = '<path id="edge-' + p[0] + p[1] + '" d="' + d + '" fill="none" stroke="' + (c ? '#FF4B18' : '#22c55e') + '" stroke-width="2" opacity="0.75"/>';
+      if (!c) {
+        [-1.7, -0.85, 0].forEach(function (off) {
+          s += '<circle r="4" fill="#FF4B18"><animateMotion dur="2.6s" begin="' + off + 's" repeatCount="indefinite"><mpath href="#edge-' + p[0] + p[1] + '"/></animateMotion></circle>';
+        });
+      }
+      return s;
+    }).join('');
+    out += NODES.map(function (n) { return n.id; }).map(function (id) {
+      var s = src[id], p = TOPO_POS[id];
+      var fill = !s ? '#ffffff' : s.crashed ? '#FFE4DC' : id === lid2 ? '#FFE9A8' : '#FFFDF6';
+      var stroke = id === lid2 && s && !s.crashed ? '#FF4B18' : '#050505';
+      var op = !s ? ' opacity="0.55"' : '';
+      var crown = (s && !s.crashed && id === lid2) ? '<text x="' + p[0] + '" y="' + (p[1] - 42) + '" text-anchor="middle" font-size="20" fill="#FF4B18">♛</text>' : '';
+      var sub = !s ? 'unreachable' : s.crashed ? 'crashed' : ('height ' + s.height + ' · term ' + s.term);
+      return crown + '<circle cx="' + p[0] + '" cy="' + p[1] + '" r="34" fill="' + fill + '" stroke="' + stroke + '" stroke-width="2.5"' + op + '/>'
+        + '<text x="' + p[0] + '" y="' + (p[1] + 1) + '" text-anchor="middle" font-weight="700" font-size="15" fill="#050505">Node ' + id + '</text>'
+        + '<text x="' + p[0] + '" y="' + (p[1] + 18) + '" text-anchor="middle" font-size="10.5" fill="rgba(5,5,5,.66)">' + esc(sub) + '</text>';
+    }).join('');
+    svg.innerHTML = out;
+  }
+
+  /* ---- flight recorder display ---- */
+  function renderFlight() {
+    var range = $('flightRange');
+    if (!range) return;
+    var max = Math.max(0, snapshots.length - 1);
+    range.max = String(max);
+    var historical = flightIdx != null;
+    if (!historical) range.value = String(max);
+    var fm = $('flightMode');
+    if (fm) { fm.textContent = historical ? 'HISTORICAL (read-only)' : 'LIVE'; fm.className = 'badge' + (historical ? ' hist' : ''); }
+    if (!snapshots.length) {
+      $('flightOut').textContent = 'No snapshots yet — snapshots record on every cluster state change.';
+      $('flightInfo').textContent = 'Recording snapshots…';
+      return;
+    }
+    var snap = snapshots[historical ? Math.min(flightIdx, max) : max];
+    var lines = ['<li><b>' + (historical ? 'Snapshot ' + (Math.min(flightIdx, max) + 1) + ' of ' + snapshots.length : 'Latest (live)') + '</b> · ' + esc(new Date(snap.t).toLocaleTimeString()) + '</li>'];
+    NODES.map(function (n) { return n.id; }).forEach(function (id) {
+      var n = snap.nodes[id];
+      if (!n) { lines.push('<li>Node <b>' + id + '</b>: unreachable at this moment.</li>'); return; }
+      var bals = ACCOUNTS.map(function (a) { return a + ' ₹' + n.balances[a]; }).join(' · ');
+      lines.push('<li>Node <b>' + id + '</b> — height <b>' + esc(n.height) + '</b>, leader <b>' + esc(n.leaderId) + '</b> term ' + esc(n.term)
+        + (n.crashed ? ', <span class="bad">crashed</span>' : '') + ', pending ' + esc(n.pending) + '<br><span class="mono">' + esc(bals) + '</span></li>');
+    });
+    $('flightOut').innerHTML = '<ul>' + lines.join('') + '</ul>';
+    $('flightInfo').textContent = historical
+      ? 'Viewing history — controls still act on live nodes; return to live before mutating.'
+      : 'Recording — ' + snapshots.length + ' snapshot(s), latest ' + new Date(snap.t).toLocaleTimeString();
+  }
+
+  /* ---- WAL / block inspector (reference node chain) ---- */
+  function renderWal(ref) {
+    var body = $('walBody');
+    if (!body) return;
+    var rows = '';
+    var txs = (ref && ref.txs) || [];
+    txs.slice().reverse().forEach(function (tx) {
+      var sym = tx.asset === 'USD' ? '$' : '₹';
+      rows += '<tr><td>' + esc(tx.blockIndex) + '</td><td class="mono">' + esc(shortHash(tx.blockHash)) + '</td>'
+        + '<td>' + esc(tx.from) + ' → ' + esc(tx.to) + '</td><td>' + sym + esc(tx.amount) + ' ' + esc(tx.asset) + '</td>'
+        + '<td class="mono">' + esc(String(tx.idempotencyKey).slice(0, 18)) + '</td></tr>';
+    });
+    body.innerHTML = rows || '<tr><td colspan="5" class="hint">No blocks yet — create a payment.</td></tr>';
+    var parts = NODES.map(function (n) { return n.id; }).map(function (id) {
+      var s = states[id];
+      return 'Node ' + id + ': ' + (s ? 'height ' + s.height + ' · tip ' + shortHash(s.tipHash) : 'unreachable');
+    });
+    $('walSummary').textContent = 'WAL heights — ' + parts.join(' · ');
+  }
+
   function render() {
     var ref = referenceState();
     var reachable = 0, live = 0;
-    ['A', 'B', 'C'].forEach(function (id) {
+    NODES.map(function (n) { return n.id; }).forEach(function (id) {
       if (states[id]) reachable++;
       if (states[id] && !states[id].crashed) live++;
     });
@@ -86,7 +210,7 @@
       $('m-dups').textContent = (ref.counters && ref.counters.duplicatesDetected) || 0;
       $('m-dupfx').textContent = duplicateEffectsIn(ref);
       var lagging = 0;
-      ['A', 'B', 'C'].forEach(function (id) {
+      NODES.map(function (n) { return n.id; }).forEach(function (id) {
         var s = states[id];
         if (s && !s.crashed && typeof s.height === 'number' && s.height < ref.height) lagging++;
       });
@@ -98,7 +222,7 @@
         $(id).textContent = '—';
       });
     }
-    $('m-reachable').textContent = reachable + ' / 3' + (live < reachable ? ' (' + live + ' live)' : '');
+    $('m-reachable').textContent = reachable + ' / ' + NODES.length + (live < reachable ? ' (' + live + ' live)' : '');
 
     var lid = leaderId();
     var cards = NODES.map(function (n) {
@@ -142,6 +266,9 @@
       });
     }
     $('txBody').innerHTML = rows || '<tr><td colspan="6" class="hint">No committed transactions yet on the reference node.</td></tr>';
+    renderTopology(flightIdx != null && snapshots[flightIdx] ? snapshots[flightIdx].nodes : states);
+    renderFlight();
+    renderWal(ref);
   }
 
   function poll() {
@@ -151,7 +278,7 @@
       return fetchJson(n.url + '/state', {}, 2500).then(function (r) {
         states[n.id] = (r && r.body && typeof r.body === 'object') ? r.body : null;
       }).catch(function () { states[n.id] = null; });
-    })).then(function () { polling = false; render(); });
+    })).then(function () { polling = false; recordSnapshot(); render(); });
   }
   function pollSoon(times) {
     (times || [500, 2000, 4500]).forEach(function (t) { setTimeout(poll, t); });
@@ -279,7 +406,19 @@
     });
   }
 
+  function wireFlight() {
+    var range = $('flightRange');
+    if (range) range.addEventListener('input', function () {
+      var v = parseInt(this.value, 10);
+      flightIdx = (v >= snapshots.length - 1) ? null : v;
+      render();
+    });
+    var btn = $('btn-flight-live');
+    if (btn) btn.addEventListener('click', function () { flightIdx = null; render(); setStatus('Returned to live cluster state.'); });
+  }
+
   function wire() {
+    wireFlight();
     ACCOUNTS.forEach(function (a) {
       var o1 = document.createElement('option'); o1.value = a; o1.textContent = a; $('p-sender').appendChild(o1);
       var o2 = document.createElement('option'); o2.value = a; o2.textContent = a; $('p-receiver').appendChild(o2);
@@ -339,15 +478,15 @@
     });
 
     $('btn-partition').addEventListener('click', function () {
-      setStatus('Partitioning: [A,B] | [C] applied to all nodes…');
-      postAll('/admin/partition', { groups: [['A', 'B'], ['C']] }).then(function () {
-        setStatus('C partitioned off. New payments seal with A+B majority; C falls behind, then catches up on heal.');
+      setStatus('Partitioning: [A,B,D,E] | [C] applied to all nodes…');
+      postAll('/admin/partition', { groups: [['A', 'B', 'D', 'E'], ['C']] }).then(function () {
+        setStatus('C partitioned off. New payments seal with A+B+D+E majority (3-of-5); C falls behind, then catches up on heal.');
         pollSoon();
       });
     });
     $('btn-heal').addEventListener('click', function () {
-      setStatus('Healing partition: [A,B,C] on all nodes — catch-up sync running…');
-      postAll('/admin/partition', { groups: [['A', 'B', 'C']] }).then(function () {
+      setStatus('Healing partition: [A,B,C,D,E] on all nodes — catch-up sync running…');
+      postAll('/admin/partition', { groups: [['A', 'B', 'C', 'D', 'E']] }).then(function () {
         setStatus('Healed. Leader pushes missing blocks to lagging nodes (retry loop every 1.5s) — watch heights converge.');
         pollSoon([400, 1800, 4200, 7000]);
       });
@@ -371,11 +510,11 @@
       }).catch(function () { setStatus('Restart of node ' + id + ' failed — node unreachable.'); });
     });
 
-    ['a', 'b', 'c'].forEach(function (letter) {
+    ['a', 'b', 'c', 'd', 'e'].forEach(function (letter) {
       $('btn-promote-' + letter).addEventListener('click', function () {
         var target = letter.toUpperCase();
         var maxTerm = 1;
-        ['A', 'B', 'C'].forEach(function (id) { if (states[id] && states[id].term > maxTerm) maxTerm = states[id].term; });
+        NODES.map(function (n) { return n.id; }).forEach(function (id) { if (states[id] && states[id].term > maxTerm) maxTerm = states[id].term; });
         postAll('/admin/set-leader', { leaderId: target, term: maxTerm + 1 }).then(function () {
           setStatus('Leader promoted to ' + target + ' (admin-driven, term ' + (maxTerm + 1) + ') on all reachable nodes. Send payments to the new leader.');
           pollSoon([400, 1600]);
