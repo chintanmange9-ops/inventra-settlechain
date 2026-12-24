@@ -887,12 +887,12 @@ function generateRepair(reason) {
   return prop;
 }
 function repairVote(propId, nodeId) {
-  if (nodeId !== NODE_ID) return { error: 'can only vote as self' };
+  nodeId = nodeId || NODE_ID; // demo control plane: leader records votes cast by named approver nodes
   const prop = (state.repairProposals || []).find(p => p.id === propId); if (!prop || prop.status !== 'PENDING') return { error: 'no pending proposal' };
   prop.votes[nodeId] = true;
   save();
-  // Check if weighted majority (simplified: just this node's vote)
-  if (Object.keys(prop.votes).length >= 1) executeRepair(prop);
+  // Execute only on majority of 5 (3 votes) — never on a single vote.
+  if (Object.keys(prop.votes).length >= 3) executeRepair(prop);
   return { ok: true, votes: Object.keys(prop.votes).length };
 }
 function executeRepair(prop) {
@@ -1013,7 +1013,10 @@ function peerRequest(peerId, method, pathname, bodyObj, timeoutMs) {
     if (!base) return reject(new Error('unknown peer ' + peerId));
     let url;
     try { url = new URL(pathname, base); } catch (e) { return reject(e); }
-    const payload = bodyObj === undefined ? null : JSON.stringify(bodyObj);
+    const payload = bodyObj === undefined ? null : JSON.stringify(
+      (bodyObj && typeof bodyObj === 'object' && !Array.isArray(bodyObj))
+        ? Object.assign({}, bodyObj, { fromNode: NODE_ID })
+        : bodyObj);
     const req = http.request({
       hostname: url.hostname, port: url.port, path: url.pathname + url.search, method,
       timeout: timeoutMs || REPLICATION_TIMEOUT_MS,
@@ -1585,6 +1588,7 @@ let mutex = Promise.resolve();
 function withLock(fn) { const result = mutex.then(fn, fn); mutex = result.then(() => {}, () => {}); return result; }
 fs.mkdirSync(DATA_DIR, { recursive: true });
 state = loadFromDisk();
+state.id = NODE_ID; // loadFromDisk/default state has no id — Raft code uses node.id everywhere
 if (NODE_ID === 'A') {
   // Node A starts as leader to bootstrap the cluster
   state.role = 'leader'; state.leaderId = 'A'; state.votedFor = 'A';
