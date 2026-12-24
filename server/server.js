@@ -585,7 +585,7 @@ function advanceCommit(leader) {
     if (e.term !== leader.term) continue;
     const ackers = new Set([leader.id]);
     NODE_IDS.forEach(id => { if (id !== leader.id && (leader.matchIndex[id] || 0) >= idx) ackers.add(id); });
-    if (weightedMajority(ackerIdsSet(ackerIds), peerStates)) {
+    if (weightedMajority(ackers, peerStates)) {
       leader.commitIndex = idx; changed = true;
       if (e.payload && e.payload.tier === 'Vault' && !state.vaultReady[e.payload.key]) {
         state.vaultReady[e.payload.key] = { index: idx, commitAt: Date.now(), ready: false };
